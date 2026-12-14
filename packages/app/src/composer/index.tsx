@@ -1031,6 +1031,7 @@ function ComposerCancelButton({
   return (
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger
+        testID="composer-stop-agent"
         onPress={handleCancelAgent}
         disabled={!isConnected}
         accessibilityLabel={accessibilityLabel}

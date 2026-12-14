@@ -17,17 +17,18 @@ for (const key of Object.keys(process.env)) {
 
 try {
   await runTests({
+    vscodeExecutablePath: process.env.PASEO_VSCODE_EXECUTABLE,
     extensionDevelopmentPath: packageRoot,
     extensionTestsPath: path.join(packageRoot, "dist", "test", "vscode-smoke.js"),
     launchArgs: [
       workspacePath,
+      `--extensions-dir=${path.join(userDataDir, "extensions")}`,
       "--disable-extensions",
       "--disable-workspace-trust",
+      "--use-inmemory-secretstorage",
       "--disable-gpu",
       "--disable-dev-shm-usage",
-      "--headless",
-      "--no-sandbox",
-      "--ozone-platform=headless",
+      ...(process.platform === "linux" ? ["--headless", "--ozone-platform=headless"] : []),
       `--user-data-dir=${userDataDir}`,
     ],
   });

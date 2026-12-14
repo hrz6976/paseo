@@ -72,7 +72,7 @@ actual `marketplace` environment protection configuration.
 | -------------- | ----------------------------- | ---------------------------------------------------------------------------- |
 | `vscode-build` | ubuntu                        | `build:vscode`, extension typecheck, vitest unit tests, upload VSIX artifact |
 | `vscode-smoke` | ubuntu **+ windows** (matrix) | Layers 1 + 2: real-VS-Code smoke plus daemon bridge round-trip               |
-| `vscode-e2e`   | ubuntu                        | Layer 3: Playwright/CDP workspace-open spec against a real daemon            |
+| `vscode-e2e`   | ubuntu                        | Layer 3: install the VSIX and drive chat against a real daemon               |
 
 ## Why these tests: the regression map
 
@@ -129,25 +129,23 @@ that `expandHomePath` must resolve.
 
 Runs in `vscode-e2e` via
 [vscode-e2e.mjs](../packages/vscode/scripts/vscode-e2e.mjs). The script launches
-real VS Code, connects Playwright over CDP with `connectOverCDP`, and runs
-against a real password-protected daemon from the shared daemon harness.
+real VS Code with Playwright over CDP and a password-protected daemon. CI uses
+`--install-vsix` to install the package into a disposable profile. This catches
+missing packaged assets and exercises the password prompt in production mode.
+See [local reproduction](vscode-extension.md#developer-notes).
 
-Spec 1, **workspace-open**, is implemented and deterministic: open VS Code on a
-fresh folder unknown to the daemon, assert the app leaves the splash, and assert
-the workspace rendered. It uses the `startup-splash`, `workspace-header-title`,
-`message-input-root`, and `workspace-tabs-row` `data-testid` markers, and treats
-the workspace as ready when the splash is gone and any core workspace chrome is
-present. This guards `a46672ad`.
+Spec 1, **workspace-open**, starts with a folder unknown to the daemon. The
+sidebar and the editor panel must both show that folder and hide Paseo's own
+Explorer toggle. Close the sidebar before opening the command palette because
+the composer can take focus after the workspace header appears.
 
 Spec 2, **rich transcript and native file link**, creates a mock-provider agent
-through the real daemon client API. Its streamed response contains Mermaid and a
-line-targeted link to a generated file under `.github/`. The spec checks the
-inline SVG while the Stop control proves the turn is still active, then checks
-the completed fullscreen SVG and closes it. It also drops a `text/uri-list` URI
-into the composer and checks the inserted file mention before clicking the
-transcript link and checking the active VS Code editor path and line. Relevant
-CSP console violations fail the spec, which captures success screenshots for
-each surface.
+through the real daemon client API. Playwright exercises select-all, cut, paste
+and a file URI drop, then sends a message through the composer. The spec checks
+the inline Mermaid diagram while the Stop control shows the turn is active,
+then verifies the completed fullscreen diagram. Clicking the transcript link
+must open the generated file under `.github/` at the expected line in VS Code.
+The spec captures screenshots and fails on relevant CSP console violations.
 
 The job uploads `packages/vscode/artifacts/vscode-e2e` on failure.
 

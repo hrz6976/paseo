@@ -1,5 +1,9 @@
 import { chromium } from "playwright";
-import { downloadAndUnzipVSCode } from "@vscode/test-electron";
+import {
+  downloadAndUnzipVSCode,
+  resolveCliArgsFromVSCodeExecutablePath,
+} from "@vscode/test-electron";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -20,6 +24,7 @@ import { startDaemon } from "./lib/daemon-harness.mjs";
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const packageRoot = path.resolve(scriptDir, "..");
 const vscodeVersion = process.env.PASEO_VSCODE_TEST_VERSION ?? "1.124.2";
+const installVsix = process.argv.includes("--install-vsix");
 const daemonPort = Number(process.env.PASEO_VSCODE_E2E_DAEMON_PORT ?? 6788);
 const cdpPort = Number(process.env.PASEO_VSCODE_E2E_CDP_PORT ?? 9230);
 const runHeadless = process.env.PASEO_VSCODE_E2E_HEADLESS === "1";
@@ -51,6 +56,23 @@ const streamedTranscript = [
 
 const log = (...args) => console.log("[vscode-e2e]", ...args);
 
+function installPackage(executable, profileArgs) {
+  const [cli] = resolveCliArgsFromVSCodeExecutablePath(executable, { reuseMachineInstall: true });
+  // An integrated terminal can otherwise forward the install to the user's running instance.
+  const env = { ...process.env };
+  delete env.VSCODE_IPC_HOOK_CLI;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const windows = process.platform === "win32";
+  const args = [...profileArgs, "--install-extension", "paseo.vsix"];
+  execFileSync(windows ? `"${cli}"` : cli, windows ? args.map((arg) => `"${arg}"`) : args, {
+    cwd: packageRoot,
+    env,
+    shell: windows,
+    stdio: "inherit",
+    timeout: 60_000,
+  });
+}
+
 async function readWorkspaceState(frame) {
   return frame.evaluate(
     (selectors) => {
@@ -60,6 +82,7 @@ async function readWorkspaceState(frame) {
         hasMessageInputRoot: !!document.querySelector('[data-testid="message-input-root"]'),
         hasSplash: !!document.querySelector(selectors.splash),
         hasWorkspaceMarker: !!workspaceMarker,
+        hasExplorerToggle: !!document.querySelector('[data-testid="workspace-explorer-toggle"]'),
         hasWorkspaceTabsRow: !!document.querySelector('[data-testid="workspace-tabs-row"]'),
         rootChildCount: document.querySelector("#root")?.childElementCount ?? -1,
         url: location.href,
@@ -75,12 +98,7 @@ async function waitForWorkspace(frame, timeoutMs) {
   let lastState = null;
   while (Date.now() < deadline) {
     lastState = await readWorkspaceState(frame).catch((error) => ({ error: error.message }));
-    if (
-      !lastState.hasSplash &&
-      (lastState.hasWorkspaceMarker ||
-        lastState.hasMessageInputRoot ||
-        lastState.hasWorkspaceTabsRow)
-    ) {
+    if (!lastState.hasSplash && lastState.workspaceTitle) {
       return lastState;
     }
     await sleep(300);
@@ -129,9 +147,10 @@ async function waitForMessageInputState(frame, timeoutMs, predicate, label) {
 }
 
 // Guards the bootstrap's capture-phase editing-shortcut handler
-// (webview-preload/editing-shortcuts.ts). Uses Ctrl combos, which exercise the
-// same handler the mac Cmd combos hit; the modifier mapping is unit-tested.
+// (webview-preload/editing-shortcuts.ts) with the platform's editing modifier.
 async function runEditingShortcutsProbe(appFrame) {
+  const isMac = process.platform === "darwin";
+  const modifier = isMac ? "Meta" : "Control";
   const probeText = `paseo edit probe ${Date.now()}`;
   const textarea = appFrame.locator('[data-testid="message-input-root"] textarea:visible').first();
   await textarea.click();
@@ -146,14 +165,20 @@ async function runEditingShortcutsProbe(appFrame) {
     "typed probe text",
   );
 
-  // A synthetic (untrusted) Ctrl+A cannot trigger the browser's native
+  // A synthetic (untrusted) select-all cannot trigger the browser's native
   // select-all, so a full selection here proves the bootstrap handler itself
   // handled the combo. This is what fails if the capture listener is removed.
-  await appFrame.evaluate(() => {
+  await appFrame.evaluate((mac) => {
     document.activeElement?.dispatchEvent(
-      new KeyboardEvent("keydown", { key: "a", ctrlKey: true, bubbles: true, cancelable: true }),
+      new KeyboardEvent("keydown", {
+        key: "a",
+        ctrlKey: !mac,
+        metaKey: mac,
+        bubbles: true,
+        cancelable: true,
+      }),
     );
-  });
+  }, isMac);
   await waitForMessageInputState(
     appFrame,
     5_000,
@@ -164,10 +189,10 @@ async function runEditingShortcutsProbe(appFrame) {
   // Real keystrokes: the handler preventDefaults the native editing path, so a
   // successful cut/paste round-trip proves document.execCommand("cut"/"paste")
   // works against the real clipboard inside the webview.
-  await keyboard.press("Control+x");
+  await keyboard.press(`${modifier}+x`);
   await waitForMessageInputState(appFrame, 5_000, (s) => s.value === "", "cut emptied composer");
 
-  await keyboard.press("Control+v");
+  await keyboard.press(`${modifier}+v`);
   await waitForMessageInputState(
     appFrame,
     5_000,
@@ -182,7 +207,7 @@ async function screenshot(workbench, name, { required = false } = {}) {
   mkdirSync(artifactDir, { recursive: true });
   const file = path.join(artifactDir, `${name}.png`);
   try {
-    await workbench.screenshot({ path: file });
+    await workbench.screenshot({ path: file, scale: "css" });
   } catch (error) {
     log("screenshot failed", error.message);
     if (required) throw error;
@@ -235,9 +260,13 @@ async function readSeededAgentTabState(appFrame, agentId) {
       (element) => element.getAttribute("data-testid") === tabTestId,
     );
     const visibleTabs = tabs.filter(isRendered);
-    const messageInput = document.querySelector('[data-testid="message-input-root"]');
+    const inputs = Array.from(document.querySelectorAll('[data-testid="message-input-root"]'));
     return {
-      hasVisibleMessageInput: !!messageInput && isRendered(messageInput),
+      hasVisibleMessageInput: inputs.some(isRendered),
+      visibleTestIds: Array.from(document.querySelectorAll("[data-testid]"))
+        .filter(isRendered)
+        .map((el) => el.dataset.testid)
+        .slice(0, 40),
       selectedTabCount: visibleTabs.filter((tab) => tab.getAttribute("aria-selected") === "true")
         .length,
       tabCount: tabs.length,
@@ -278,7 +307,7 @@ async function openSeededAgent(appFrame, seed, workbench) {
 }
 
 async function runFileUriDropProbe(appFrame, linkedFile) {
-  const textarea = appFrame.getByTestId("message-input-root").locator("textarea").first();
+  const textarea = appFrame.getByTestId("message-input-root").locator("textarea:visible").first();
   await textarea.fill("");
   const dataTransfer = await appFrame.evaluateHandle((fileUri) => {
     const transfer = new DataTransfer();
@@ -319,7 +348,7 @@ async function assertDiagramLabels(svg, labels) {
 
 async function assertDiagramWhileAgentRuns(appFrame, svg, labels) {
   await svg.waitFor({ state: "visible", timeout: 30_000 });
-  const stopButton = appFrame.getByRole("button", { name: "Stop agent" });
+  const stopButton = appFrame.getByTestId("composer-stop-agent");
   await waitForProbe(
     `streaming Mermaid labels ${labels.join(", ")}`,
     async () => {
@@ -414,10 +443,13 @@ async function runRichTranscriptAndFileLinkSpec({
     });
     const seed = { ...route, agentId: agent.id };
     await openSeededAgent(appFrame, seed, workbench);
+    await runEditingShortcutsProbe(appFrame);
     await runFileUriDropProbe(appFrame, linkedFile);
-    await client.sendAgentMessage(agent.id, "Render the diagram and link the generated file.");
+    const composer = appFrame.getByTestId("message-input-root").locator("textarea:visible").first();
+    await composer.fill("Render the diagram and link the generated file.");
+    await composer.press("Enter");
 
-    const inlineDiagram = appFrame.getByRole("img", { name: "Diagram" }).last();
+    const inlineDiagram = appFrame.getByTestId("mermaid-viewport").last();
     const inlineSvg = inlineDiagram.locator("iframe").contentFrame().locator("#diagram svg");
     await assertDiagramWhileAgentRuns(appFrame, inlineSvg, ["Bridge", "Runtime"]);
     log("Mermaid streaming active-turn check passed");
@@ -480,14 +512,28 @@ async function runWorkspaceOpenSpec() {
     log(`starting password-protected daemon on ${daemon.listen}`);
     await daemon.waitForHealth({ timeoutMs: 30_000 });
 
-    const executable = await downloadAndUnzipVSCode(vscodeVersion);
+    const executable =
+      process.env.PASEO_VSCODE_EXECUTABLE || (await downloadAndUnzipVSCode(vscodeVersion));
+    const extensionsArg = `--extensions-dir=${path.join(userDataDir, "extensions")}`;
+    if (installVsix) {
+      installPackage(executable, [`--user-data-dir=${userDataDir}`, extensionsArg]);
+    }
+    mkdirSync(path.join(userDataDir, "User"), { recursive: true });
+    writeFileSync(
+      path.join(userDataDir, "User", "settings.json"),
+      JSON.stringify({
+        "chat.disableAIFeatures": true,
+        "workbench.startupEditor": "none",
+      }),
+    );
     vscodeProcess = launchVsCode(executable, {
       cdpPort,
+      extensionDevelopmentPath: installVsix ? null : packageRoot,
       env: {
         PASEO_VSCODE_ENDPOINT: daemon.listen,
-        PASEO_VSCODE_TEST_PASSWORD: password,
+        PASEO_VSCODE_TEST_PASSWORD: installVsix ? "" : password,
       },
-      extraArgs: ["--password-store=basic"],
+      extraArgs: ["--use-inmemory-secretstorage", extensionsArg, "--locale=en"],
       extraArgsAfterGpu: [
         "--disable-dev-shm-usage",
         ...(runHeadless
@@ -518,14 +564,44 @@ async function runWorkspaceOpenSpec() {
     });
     workbench.on("pageerror", (error) => log("workbench pageerror", error.message));
 
-    await openPaseo(workbench);
-    await answerPasswordPrompt(workbench, password, { log });
-    const appFrame = await waitForAppFrame(browser, 45_000, { artifactDir });
+    await workbench
+      .locator('.activitybar [aria-label*="Paseo"]')
+      .first()
+      .waitFor({ state: "attached", timeout: 30000 });
+    let sidebarFrame;
+    await openPaseo(workbench, {
+      afterActivityOpen: async () => {
+        if (installVsix) {
+          const answered = await answerPasswordPrompt(workbench, password, {
+            missingMessage: null,
+          });
+          if (!answered)
+            throw new Error("Installed extension did not request the daemon password.");
+          log("answered installed extension password prompt");
+        }
+        sidebarFrame = await waitForAppFrame(browser, 30_000, { artifactDir });
+        const sidebar = await waitForWorkspace(sidebarFrame, 45_000);
+        if (sidebar.workspaceTitle !== path.basename(workspaceDir) || sidebar.hasExplorerToggle) {
+          throw new Error(`Unexpected sidebar workspace: ${JSON.stringify(sidebar)}`);
+        }
+        log("sidebar workspace opened", sidebar.workspaceTitle);
+        // Close the view so a late composer autofocus cannot steal the palette shortcut.
+        await workbench.locator('.activitybar [aria-label*="Paseo"]').first().click();
+        await workbench.locator(".part.sidebar").waitFor({ state: "hidden" });
+        await workbench.locator(".part.editor").click({ position: { x: 30, y: 50 } });
+      },
+    });
+    const appFrame = await waitForAppFrame(browser, 45_000, {
+      artifactDir,
+      findOptions: { excludeFrame: sidebarFrame },
+    });
     const state = await waitForWorkspace(appFrame, 45_000);
 
+    if (state.workspaceTitle !== path.basename(workspaceDir) || state.hasExplorerToggle) {
+      throw new Error(`Unexpected panel workspace: ${JSON.stringify(state)}`);
+    }
     log("workspace-open passed", JSON.stringify(state));
 
-    await runEditingShortcutsProbe(appFrame);
     await screenshot(workbench, "workspace-open-success", { required: true });
     await runRichTranscriptAndFileLinkSpec({
       appFrame,

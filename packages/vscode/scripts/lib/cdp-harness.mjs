@@ -63,8 +63,12 @@ export async function waitForWorkbench(
   throw new Error(errorMessage);
 }
 
-export async function findAppFrame(browser, { requireVscodeWebviewForRoot = true } = {}) {
+export async function findAppFrame(
+  browser,
+  { requireVscodeWebviewForRoot = true, excludeFrame } = {},
+) {
   for (const frame of allFrames(browser)) {
+    if (frame === excludeFrame) continue;
     const isPaseoFrame = await frame
       .evaluate(
         (options) =>
@@ -157,6 +161,7 @@ export async function openPaseo(
   workbench,
   {
     activityWaitMs = 1500,
+    afterActivityOpen,
     afterEnterWaitMs = 0,
     commandTypedWaitMs = 700,
     log,
@@ -178,6 +183,7 @@ export async function openPaseo(
   }
 
   await sleep(activityWaitMs);
+  await afterActivityOpen?.();
   await workbench.keyboard.press(shortcut);
   const quickInput = workbench.locator(".quick-input-widget input").first();
   if (waitForQuickInput) {
@@ -255,7 +261,7 @@ export function launchVsCode(
 
   const args = [
     workspaceDir,
-    `--extensionDevelopmentPath=${extensionDevelopmentPath}`,
+    ...(extensionDevelopmentPath ? [`--extensionDevelopmentPath=${extensionDevelopmentPath}`] : []),
     `--remote-debugging-port=${cdpPort}`,
     `--user-data-dir=${userDataDir}`,
     "--no-sandbox",

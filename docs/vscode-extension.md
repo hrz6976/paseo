@@ -166,17 +166,25 @@ The package also has an `@vscode/test-electron` smoke test at
 Node child process. Delete `ELECTRON_RUN_AS_NODE` before launching VS Code; the
 smoke test and CDP harness do this explicitly.
 
-The deterministic workspace-open and editing-shortcuts CDP spec normally runs
-under Xvfb:
+To verify a fresh installation from the repo root, run these commands in
+sequence. The smoke test and CDP test share port 6788. Both use temporary VS Code
+profiles and in-memory secret storage. The editing test uses the system clipboard.
 
 ```bash
-xvfb-run -a node packages/vscode/scripts/vscode-e2e.mjs
+npm run build:server
+npm run build:vscode
+node packages/vscode/scripts/run-smoke-with-daemon.mjs
+node packages/vscode/scripts/vscode-e2e.mjs --install-vsix
 ```
 
-On a displayless Linux host without `xvfb-run`, use the harness's native
-Electron headless mode. It also expands the CDP viewport so the visible composer
-is exercised rather than a retained responsive-layout copy:
+Set `PASEO_VSCODE_EXECUTABLE` to an installed Electron executable to skip the
+VS Code download. On macOS use the binary inside the app bundle, such as
+`/Applications/Visual Studio Code.app/Contents/MacOS/Code`. Omit `--install-vsix`
+to run the same chat flow against the development extension.
+
+On a headless Linux host, prefix each Node command with `xvfb-run -a`. If Xvfb
+is unavailable, the CDP harness also supports Electron headless mode.
 
 ```bash
-PASEO_VSCODE_E2E_HEADLESS=1 node packages/vscode/scripts/vscode-e2e.mjs
+PASEO_VSCODE_E2E_HEADLESS=1 node packages/vscode/scripts/vscode-e2e.mjs --install-vsix
 ```

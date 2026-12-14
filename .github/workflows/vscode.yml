@@ -111,9 +111,9 @@ jobs:
           path: packages/vscode/.vscode-test
           key: vscode-test-e2e-${{ runner.os }}
 
-      - name: Run VS Code e2e tests
+      - name: Install and test the packaged VSIX
         working-directory: packages/vscode
-        run: xvfb-run -a node scripts/vscode-e2e.mjs
+        run: xvfb-run -a node scripts/vscode-e2e.mjs --install-vsix
 
       - name: Upload VS Code e2e artifacts
         if: failure()
