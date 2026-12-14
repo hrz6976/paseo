@@ -145,15 +145,14 @@ shim sends `postMessage` invocations to the Node extension host, where
 `BridgeRouter` handles the local daemon WebSocket proxy and the editor, opener,
 dialog, and attachment bridge commands.
 
-When app web assets change, rebuild `packages/app/dist` and copy it into the
-extension. From `packages/vscode`, run:
+Run `npm run build:vscode` from the repo root whenever app assets change. The
+extension export disables Metro bundle splitting so lazy imports such as Mermaid
+stay in the entry bundle. Only the initial HTML gets its asset URLs rewritten.
+A normal web export can leave those imports pointing at an inaccessible origin.
 
-```bash
-npm run copy:app-dist
-```
-
-From the repo root, `npm run build:vscode` performs the app web build, copies
-`app-dist`, builds the extension/preload bundles, and packages `paseo.vsix`.
+The webview allows WebAssembly compilation for the renderer. Keep JavaScript
+evaluation disabled. Both Mermaid frames inherit the webview policy and need
+the page nonce on their inline scripts.
 
 `packages/vscode/scripts/cdp-debug.mjs` launches a real VS Code instance with the
 development extension and connects Playwright over CDP. Useful environment knobs

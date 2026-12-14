@@ -3,5 +3,5 @@ export function resolveRootRecoveryLocation(input: {
   isVscodeRuntime: boolean;
 }): string | undefined {
   if (input.generation === 0) return undefined;
-  return input.isVscodeRuntime ? "/" : "/open-project";
+  return input.isVscodeRuntime ? "/" : "/new";
 }

@@ -48,7 +48,8 @@ export default function Index() {
       workspaceExists: workspaceSelectionExists,
     }),
     isWorkspaceSelectionLoaded,
-    hasGivenUpWaitingForHost: bootstrapState.hasGivenUpWaitingForHost,
+    isWaitingForHost: bootstrapState.isWaitingForHost,
+    isWaitingForSetup: bootstrapState.isWaitingForSetup,
     isVscodeRuntime,
     vscodeWorkspaceMatchState: vscodeStartup.workspaceMatchState,
   });
@@ -57,9 +58,16 @@ export default function Index() {
     return vscodeStartup.startupElement;
   }
 
+  const splash = <StartupSplashScreen bootstrapState={isDesktop ? bootstrapState : undefined} />;
   if (startupRoute.kind === "redirect") {
-    return <Redirect href={startupRoute.href} />;
+    // The loading screen stays up until the target route paints; a redirect alone renders nothing.
+    return (
+      <>
+        {splash}
+        <Redirect href={startupRoute.href} />
+      </>
+    );
   }
 
-  return <StartupSplashScreen bootstrapState={isDesktop ? bootstrapState : undefined} />;
+  return splash;
 }

@@ -1,10 +1,3 @@
-import {
-  buildExplorerCheckoutKey,
-  isExplorerTab,
-  resolveExplorerTabForCheckout,
-  type ExplorerTab,
-} from "../explorer-tab-memory";
-import { type ExplorerCheckoutContext } from "../explorer-checkout-context";
 import { z } from "zod";
 
 export type MobilePanelView = "agent" | "agent-list" | "file-explorer";
@@ -12,6 +5,8 @@ export type MobilePanelView = "agent" | "agent-list" | "file-explorer";
 export interface MobilePanelSelection {
   target: MobilePanelView;
   revision: number;
+  /** True when motion must snap immediately without animating (e.g. uncoordinated back or layout drop). */
+  immediate?: boolean;
 }
 
 export interface DesktopSidebarState {
@@ -37,11 +32,11 @@ export interface PanelLayoutInput {
   isCompact: boolean;
 }
 
+export type LeftSidebarPresentation = "overlay" | "dock" | "hidden";
+
 export interface PanelCoreState {
   mobilePanel: MobilePanelSelection;
   desktop: DesktopSidebarState;
-  explorerTab: ExplorerTab;
-  explorerTabByCheckout: Record<string, ExplorerTab>;
 }
 
 function clampNumber(value: number, min: number, max: number): number {
@@ -74,50 +69,58 @@ export function selectIsCompactFileExplorerOpen(state: PanelCoreState): boolean 
 export function setMobilePanelTarget(
   selection: MobilePanelSelection,
   target: MobilePanelView,
+  options?: { immediate?: boolean },
 ): MobilePanelSelection {
-  if (selection.target === target) {
+  const immediate = options?.immediate ?? false;
+  if (selection.target === target && !immediate) {
     return selection;
   }
-  return { target, revision: selection.revision + 1 };
-}
-
-function resolveExplorerTabFromCheckout(
-  state: PanelCoreState,
-  checkout: ExplorerCheckoutContext,
-): ExplorerTab {
-  return resolveExplorerTabForCheckout({
-    serverId: checkout.serverId,
-    cwd: checkout.cwd,
-    isGit: checkout.isGit,
-    explorerTabByCheckout: state.explorerTabByCheckout,
-  });
-}
-
-export interface OpenFileExplorerPatch {
-  mobilePanel: MobilePanelSelection;
-  explorerTab: ExplorerTab;
-}
-
-export function buildOpenFileExplorerPatch(
-  state: PanelCoreState,
-  checkout: ExplorerCheckoutContext,
-): OpenFileExplorerPatch {
   return {
-    mobilePanel: setMobilePanelTarget(state.mobilePanel, "file-explorer"),
-    explorerTab: resolveExplorerTabFromCheckout(state, checkout),
+    target,
+    revision: selection.revision + 1,
+    ...(immediate ? { immediate: true } : {}),
   };
 }
 
-export type ToggleFileExplorerPatch = OpenFileExplorerPatch | { mobilePanel: MobilePanelSelection };
+/**
+ * Only an overlay sidebar holds `agent-list`. A docked or hidden sidebar drops it, so
+ * a stale target cannot resurface the overlay on the next collapse. Always invalidate in-flight
+ * gestures, even when an opening swipe has not committed `agent-list` yet.
+ */
+export function dropOverlayAgentList(selection: MobilePanelSelection): MobilePanelSelection {
+  return {
+    target: selection.target === "agent-list" ? "agent" : selection.target,
+    revision: selection.revision + 1,
+    immediate: true,
+  };
+}
 
-export function buildToggleFileExplorerPatch(
-  state: PanelCoreState,
-  checkout: ExplorerCheckoutContext,
-): ToggleFileExplorerPatch {
-  if (!selectIsCompactFileExplorerOpen(state)) {
-    return buildOpenFileExplorerPatch(state, checkout);
+/**
+ * Reconciles transient overlay targets against the solved shell placements in one atomic update.
+ * Drops any overlay target whose region no longer presents as an overlay,
+ * and bumps revision with `immediate: true` when leading loses overlay
+ * eligibility so in-flight opening gestures are invalidated immediately.
+ */
+export function reconcileOverlayTarget(
+  selection: MobilePanelSelection,
+  input: {
+    allowLeading: boolean;
+    allowTrailing: boolean;
+    invalidateLeadingGesture: boolean;
+  },
+): MobilePanelSelection {
+  const dropLeading = !input.allowLeading && selection.target === "agent-list";
+  const dropTrailing = !input.allowTrailing && selection.target === "file-explorer";
+  const nextTarget: MobilePanelView = dropLeading || dropTrailing ? "agent" : selection.target;
+  const mustInvalidate = input.invalidateLeadingGesture && !input.allowLeading;
+  if (nextTarget === selection.target && !mustInvalidate) {
+    return selection;
   }
-  return { mobilePanel: setMobilePanelTarget(state.mobilePanel, "agent") };
+  return {
+    target: nextTarget,
+    revision: selection.revision + 1,
+    immediate: true,
+  };
 }
 
 const ExplorerTabSchema = z.enum(["changes", "files", "pr"]);
@@ -160,26 +163,6 @@ export const PanelPersistedStateSchema = z.strictObject({
 
 type MigratablePanelState = z.infer<typeof PanelPersistedStateSchema>;
 
-function migratePanelExplorerTabByCheckout(state: MigratablePanelState, version: number): void {
-  if (
-    version < 4 ||
-    typeof state.explorerTabByCheckout !== "object" ||
-    !state.explorerTabByCheckout
-  ) {
-    state.explorerTabByCheckout = {};
-    return;
-  }
-  const entries = Object.entries(state.explorerTabByCheckout);
-  const next: Record<string, ExplorerTab> = {};
-  for (const [key, value] of entries) {
-    if (!isExplorerTab(value)) {
-      continue;
-    }
-    next[key] = value;
-  }
-  state.explorerTabByCheckout = next;
-}
-
 function migratePanelDesktopFocusMode(state: MigratablePanelState): void {
   const desktop = state.desktop;
   if (!desktop) {
@@ -220,10 +203,8 @@ export function migratePanelState(persistedState: unknown, version: number): Mig
   if (state.desktop) {
     delete state.desktop.fileExplorerOpen;
   }
-  if (!isExplorerTab(state.explorerTab)) {
-    state.explorerTab = "changes";
-  }
-  migratePanelExplorerTabByCheckout(state, version);
+  delete state.explorerTab;
+  delete state.explorerTabByCheckout;
   if (version < 8) {
     migratePanelDesktopFocusMode(state);
   }
@@ -267,6 +248,3 @@ export function migratePanelState(persistedState: unknown, version: number): Mig
 
   return state;
 }
-
-export { buildExplorerCheckoutKey, resolveExplorerTabForCheckout };
-export type { ExplorerTab, ExplorerCheckoutContext };

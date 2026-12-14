@@ -11,8 +11,6 @@ describe("resolveRootRecoveryLocation", () => {
   });
 
   it("keeps ordinary recovery away from the workspace that crashed", () => {
-    expect(resolveRootRecoveryLocation({ generation: 1, isVscodeRuntime: false })).toBe(
-      "/open-project",
-    );
+    expect(resolveRootRecoveryLocation({ generation: 1, isVscodeRuntime: false })).toBe("/new");
   });
 });

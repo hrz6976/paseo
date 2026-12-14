@@ -116,7 +116,7 @@ function buildCsp(cspSource: string, nonce: string): string {
     `img-src ${cspSource} https: data: blob:`,
     `font-src ${cspSource} data:`,
     `style-src ${cspSource} 'unsafe-inline'`,
-    `script-src ${cspSource} 'nonce-${nonce}'`,
+    `script-src ${cspSource} 'nonce-${nonce}' 'wasm-unsafe-eval'`,
     `connect-src ${cspSource} https:`,
   ].join("; ");
 }

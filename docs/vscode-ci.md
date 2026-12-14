@@ -44,7 +44,7 @@ Publish tags must satisfy all of the workflow's guards:
   when that environment has protection rules configured; naming the environment
   in the workflow does not create an approval gate by itself.
 
-The five non-extension workflows with broad `v*` push-tag triggers explicitly
+The six non-extension workflows with broad `v*` push-tag triggers explicitly
 exclude `vscode-v*`, so an extension release selects only this publisher.
 
 Use a tag push for extension releases. A normal `workflow_dispatch` reruns a
