@@ -40,7 +40,10 @@ import type { ReplicaRow, ReplicaRowSize, ReplicaRowStore } from "./replica-cach
 
 import { subscriptionFixture } from "./subscription-fixture";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
-import { resolveConnectionCredentials } from "@/utils/test-daemon-connection";
+import {
+  DaemonConnectionTimeoutError,
+  resolveConnectionCredentials,
+} from "@/utils/test-daemon-connection";
 import type { HostConfirmationRequest } from "./host-confirmation";
 
 it("requests the managed connection credential through desktop main without a web hint", async () => {
@@ -2988,62 +2991,70 @@ async function readRegistry(storage: HostRuntimeStorage): Promise<unknown> {
 }
 
 describe("HostRuntimeStore", () => {
-  it("bootstraps a passwordless VS Code bridge connection from runtime config", async () => {
-    await withGlobalWindow(
-      {
-        paseoVscode: {
-          endpoint: "127.0.0.1:6767",
-          hasPassword: true,
-          bridgeProtocol: 1,
-          workspaceFolders: [],
-        },
-        paseoDesktop: {},
-      },
-      async () => {
-        const seenConnections: HostConnection[] = [];
-        const store = new HostRuntimeStore({
-          deps: {
-            createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
-            connectToDaemon: async ({ connection }) => {
-              seenConnections.push(connection);
-              return {
-                client: makeConnectedProbeClient(5) as unknown as DaemonClient,
-                serverId: "srv_vscode",
-                hostname: "vscode-host",
-              };
-            },
-            getClientId: async () => "cid_test_runtime",
-          },
-        });
-
-        await store.boot();
-
-        expect(seenConnections).toEqual([
-          {
-            id: "bridge:127.0.0.1:6767",
-            type: "directTcpBridge",
+  it.each([false, true])(
+    "bootstraps the VS Code bridge without exposing a password (first probe times out: %s)",
+    async (timeoutFirstProbe) => {
+      await withGlobalWindow(
+        {
+          paseoVscode: {
             endpoint: "127.0.0.1:6767",
+            hasPassword: true,
+            bridgeProtocol: 1,
+            workspaceFolders: [],
           },
-        ]);
-        expect(store.getHosts()).toMatchObject([
-          {
-            serverId: "srv_vscode",
-            label: "vscode-host",
-            connections: [
-              {
-                id: "bridge:127.0.0.1:6767",
-                type: "directTcpBridge",
-                endpoint: "127.0.0.1:6767",
+          paseoDesktop: {},
+        },
+        async () => {
+          const seenConnections: HostConnection[] = [];
+          const store = new HostRuntimeStore({
+            storage: createMemoryHostRuntimeStorage(),
+            deps: {
+              createClient: () => new FakeDaemonClient() as unknown as DaemonClient,
+              connectToDaemon: async ({ connection }) => {
+                seenConnections.push(connection);
+                if (timeoutFirstProbe && seenConnections.length === 1) {
+                  throw new DaemonConnectionTimeoutError(null);
+                }
+                return {
+                  client: makeConnectedProbeClient(5) as unknown as DaemonClient,
+                  serverId: "srv_vscode",
+                  hostname: "vscode-host",
+                };
               },
-            ],
-          },
-        ]);
-        expect(store.getHosts()[0]?.connections[0]).not.toHaveProperty("password");
+              getClientId: async () => "cid_test_runtime",
+            },
+          });
 
-        store.syncHosts([]);
-      },
-    );
-  });
+          await store.boot();
+
+          expect(seenConnections).toHaveLength(timeoutFirstProbe ? 2 : 1);
+          for (const connection of seenConnections) {
+            expect(connection).toEqual({
+              id: "bridge:127.0.0.1:6767",
+              type: "directTcpBridge",
+              endpoint: "127.0.0.1:6767",
+            });
+          }
+          expect(store.getHosts()).toMatchObject([
+            {
+              serverId: "srv_vscode",
+              label: "vscode-host",
+              connections: [
+                {
+                  id: "bridge:127.0.0.1:6767",
+                  type: "directTcpBridge",
+                  endpoint: "127.0.0.1:6767",
+                },
+              ],
+            },
+          ]);
+          expect(store.getHosts()[0]?.connections[0]).not.toHaveProperty("password");
+
+          store.syncHosts([]);
+        },
+      );
+    },
+  );
 
   it("re-keys a stale stored VS Code bridge host to the daemon-reported server id", async () => {
     await withGlobalWindow(

@@ -61,6 +61,7 @@ import { shouldUseDesktopDaemon, shouldUseVscodeDaemon } from "@/desktop/daemon/
 import { isWeb } from "@/constants/platform";
 import {
   connectToDaemon,
+  DaemonConnectionTimeoutError,
   resolveConnectionCredentials,
   getConnectionHelloRejection,
 } from "@/utils/test-daemon-connection";
@@ -2322,16 +2323,20 @@ export class HostRuntimeStore {
       return;
     }
 
-    try {
-      await this.probeAndUpsertConnection({
-        connection,
-        timeoutMs: DEFAULT_LOCALHOST_BOOTSTRAP_TIMEOUT_MS,
-      });
-    } catch (error) {
-      console.warn("[HostRuntime] VS Code bootstrap probe failed", {
-        endpoint: normalizedEndpoint,
-        error,
-      });
+    // A cold extension host can outlive the speculative localhost probe. Use the
+    // normal connection deadline and retry one timeout on the same pinned bridge.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await this.probeAndUpsertConnection({ connection });
+        return;
+      } catch (error) {
+        if (attempt === 0 && error instanceof DaemonConnectionTimeoutError) continue;
+        console.warn("[HostRuntime] VS Code bootstrap probe failed", {
+          endpoint: normalizedEndpoint,
+          error,
+        });
+        return;
+      }
     }
   }
 

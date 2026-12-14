@@ -141,6 +141,13 @@ export class DaemonConnectionTestError extends Error {
   }
 }
 
+export class DaemonConnectionTimeoutError extends DaemonConnectionTestError {
+  constructor(lastError: string | null) {
+    super("Connection timed out", { reason: "Connection timed out", lastError });
+    this.name = "DaemonConnectionTimeoutError";
+  }
+}
+
 export function getConnectionHelloRejection(error: unknown): DaemonHelloRejection | null {
   if (error instanceof DaemonConnectionTestError) return error.helloRejection;
   return getDaemonHelloRejection(error);
@@ -288,12 +295,7 @@ export function connectAndProbe(
     (resolve, reject) => {
       const timer = setTimeout(() => {
         void client.close().catch(() => undefined);
-        reject(
-          new DaemonConnectionTestError("Connection timed out", {
-            reason: "Connection timed out",
-            lastError: client.lastError ?? null,
-          }),
-        );
+        reject(new DaemonConnectionTimeoutError(client.lastError ?? null));
       }, timeoutMs);
 
       void client
